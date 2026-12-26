@@ -1,6 +1,7 @@
 package kano.xiaolubao.com
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.ActivityCompat
@@ -9,6 +10,7 @@ import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import kano.xiaolubao.com.push.PushBridge
 import kano.xiaolubao.com.widget.WidgetRefresh
 
 /**
@@ -19,6 +21,7 @@ import kano.xiaolubao.com.widget.WidgetRefresh
  */
 class MainActivity : FlutterActivity() {
     private var notificationResult: MethodChannel.Result? = null
+    private val pushBridge = PushBridge(this)
 
     /**
      * 这里**不能**用 `registerForActivityResult`：那是 `ComponentActivity` 的 API，
@@ -32,6 +35,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        pushBridge.attach(flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "kano/widget")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -64,6 +68,27 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    override fun onResume() {
+        super.onResume()
+        pushBridge.resume()
+    }
+
+    override fun onPause() {
+        pushBridge.pause()
+        super.onPause()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pushBridge.open(intent)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        pushBridge.detach()
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     private fun installedVersion(): Map<String, Any> {
         val info = packageManager.getPackageInfo(packageName, 0)
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -80,7 +105,7 @@ class MainActivity : FlutterActivity() {
 
     private fun ensureNotifications(result: MethodChannel.Result) {
         if (Build.VERSION.SDK_INT < 33) {
-            result.success(true)
+            result.success(NotificationManagerCompat.from(this).areNotificationsEnabled())
             return
         }
         val granted = ContextCompat.checkSelfPermission(
@@ -88,7 +113,7 @@ class MainActivity : FlutterActivity() {
             Manifest.permission.POST_NOTIFICATIONS,
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
-            result.success(true)
+            result.success(NotificationManagerCompat.from(this).areNotificationsEnabled())
             return
         }
         if (notificationResult != null) {

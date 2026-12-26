@@ -1,0 +1,27 @@
+<resources>
+    <!-- Follow the push language saved by SettingsController, even without Flutter. -->
+    <string-array name="push_service">
+        <item>后台更新服务</item>
+        <item>背景更新服務</item>
+        <item>バックグラウンド更新</item>
+        <item>Background updates</item>
+    </string-array>
+    <string-array name="push_updates">
+        <item>内容更新提醒</item>
+        <item>內容更新提醒</item>
+        <item>新着通知</item>
+        <item>New content</item>
+    </string-array>
+    <string-array name="push_listening">
+        <item>正在接收动态、视频和直播提醒</item>
+        <item>正在接收動態、影片和直播提醒</item>
+        <item>投稿・動画・ライブ配信の通知を受信中</item>
+        <item>Listening for new posts, videos and live streams</item>
+    </string-array>
+    <string-array name="push_reconnect">
+        <item>后台连接已暂停，点此恢复</item>
+        <item>背景連線已暫停，點此恢復</item>
+        <item>接続が停止しました。タップして再接続してください。</item>
+        <item>Updates paused. Tap to reconnect.</item>
+    </string-array>
+</resources>

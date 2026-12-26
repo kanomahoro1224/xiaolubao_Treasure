@@ -394,14 +394,17 @@ class _LinkChip extends StatelessWidget {
               KanoBrandMark(kind: brand, size: hasLabel ? 13 : 17, color: palette.textPrimary),
               if (hasLabel) ...[
                 const SizedBox(width: 6),
-                Text(
-                  label!,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                    color: palette.textPrimary,
+                Flexible(
+                  child: Text(
+                    label!,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: palette.textPrimary,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  maxLines: 1,
                 ),
               ],
             ],
@@ -793,21 +796,10 @@ class _ResourcePanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return KanoSurface(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < items.length; i++) ...[
-            _ResourceRow(item: items[i], palette: palette),
-            if (i < items.length - 1)
-              Padding(
-                padding: const EdgeInsets.only(left: 58, right: 16),
-                child: Divider(height: 1, thickness: 1, color: palette.hairline),
-              ),
-          ],
-        ],
-      ),
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [for (final item in items) _ResourceRow(item: item, palette: palette)],
     );
   }
 }
@@ -824,57 +816,23 @@ class _ResourceRow extends StatelessWidget {
     if (hay.contains('youtube') || hay.contains('youtu.be')) return 'youtube';
     if (hay.contains('bilibili') || hay.contains('b23.tv')) return 'bilibili';
     if (hay.contains('x.com') || hay.contains('twitter')) return 'x';
+    if (hay.contains('twitcasting.tv')) return 'stream';
+    if (hay.contains('nicovideo.jp')) return 'niconico';
+    if (hay.contains('shop.')) return 'shop';
+    if (hay.contains('milpr.com')) return 'agency';
     return item.icon;
   }
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: () => KanoLauncher.open(context, item.url),
-      behavior: HitTestBehavior.opaque,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Row(
-          children: [
-            Container(
-              width: 30,
-              height: 30,
-              decoration: BoxDecoration(
-                color: palette.iconTileBg,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              alignment: Alignment.center,
-              child: KanoBrandMark(kind: _brand, size: 16, color: palette.textPrimary),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    item.title,
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w500,
-                      color: palette.textPrimary,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    item.detail,
-                    style: TextStyle(fontSize: 12, color: palette.textSecondary),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-            Icon(Icons.north_east_rounded, size: 15, color: palette.textTertiary),
-          ],
-        ),
+    return Semantics(
+      link: true,
+      hint: item.detail,
+      child: _LinkChip(
+        brand: _brand,
+        label: item.title,
+        palette: palette,
+        onTap: () => KanoLauncher.open(context, item.url),
       ),
     );
   }

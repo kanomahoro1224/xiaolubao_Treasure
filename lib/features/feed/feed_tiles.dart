@@ -256,7 +256,7 @@ String cardDate(int ms) {
 /// B 站投稿网格卡片，与 [YoutubeTile] 同一套版式，只是角标换成「播放量 + 时长」。
 ///
 /// 鸿蒙 `BiliVideoTile`：左下 `play_fill + playText`、右下时长、左上固定「投稿」标签、
-/// 标题 `13/18 Medium` 两行、副行 `bilibili · 相对时间` `11`。
+/// 标题 `13/18 Medium` 两行、副行 `账号名 · 相对时间` `11`。
 class BiliVideoTile extends StatelessWidget {
   const BiliVideoTile({super.key, required this.item, this.slot = 0});
 
@@ -347,7 +347,7 @@ class BiliVideoTile extends StatelessWidget {
                   const SizedBox(width: 4),
                   Expanded(
                     child: Text(
-                      'bilibili · $time',
+                      '${KanoText.accountName(BiliFeedApi.mid, bilibili: true)} · $time',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 11, color: palette.textSecondary),

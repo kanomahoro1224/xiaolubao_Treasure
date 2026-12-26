@@ -2,7 +2,7 @@ name: 发布安装包
 
 # 一次跑完三件事：编 Android、编 iOS、把两个包挂到 GitHub Release 上。
 # 版本号不在这里写死，从 pubspec.yaml 的 version: 读（x.y.z+code），
-# tag 自动取 v<version>，所以发版只需要改 pubspec / app_info / 鸿蒙 app.json5。
+# tag 自动取 v<version>，Flutter 发版时同步修改 pubspec 和 app_info。
 on:
   workflow_dispatch:
     inputs:
@@ -39,6 +39,10 @@ jobs:
           CODE="${RAW##*+}"
           if [ -z "$VERSION" ] || [ "$VERSION" = "$RAW" ]; then
             echo "::error::pubspec.yaml 的 version 不含 +code：$RAW"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "::error::发布标签与 pubspec.yaml 版本不一致"
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -86,6 +90,19 @@ jobs:
           EOF
           ls -l android/kano-release.jks android/key.properties
 
+      - name: 还原 Android 推送客户端配置
+        env:
+          AGCONNECT_SERVICES_JSON: ${{ secrets.ANDROID_AGCONNECT_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -n "$AGCONNECT_SERVICES_JSON" ]; then
+            printf '%s\n' "$AGCONNECT_SERVICES_JSON" > android/app/agconnect-services.json
+          fi
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          fi
+
       - name: 解析依赖
         run: flutter pub get
 
@@ -93,17 +110,23 @@ jobs:
         run: flutter build apk --release
 
       - name: 校验版本号与签名
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          VERSION_CODE: ${{ needs.meta.outputs.code }}
         run: |
           set -euo pipefail
           APK="build/app/outputs/flutter-apk/app-release.apk"
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
           echo "build-tools: $BT"
-          "$BT/aapt2" dump badging "$APK" | head -1
-          # 打印签名证书；出现 Android Debug 说明密钥没生效，直接失败
-          CERTS="$("$BT/apksigner" verify --print-certs "$APK" 2>&1 || true)"
+          BADGING="$("$BT/aapt2" dump badging "$APK")"
+          PACKAGE="${BADGING%%$'\n'*}"
+          echo "$PACKAGE"
+          [[ "$PACKAGE" == "package: name='kano.xiaolubao.com' versionCode='$VERSION_CODE' versionName='$VERSION'"* ]]
+          # 核对历史发行证书，确保 APK 能覆盖升级。
+          CERTS="$("$BT/apksigner" verify --print-certs "$APK")"
           echo "$CERTS"
-          if echo "$CERTS" | grep -qi "Android Debug"; then
-            echo "::error::APK 用的是 debug 签名，密钥没还原成功"
+          if ! grep -Fqx 'Signer #1 certificate SHA-256 digest: 0012b762d53c235bebb6e3a1fac7a1c4386ade9a7279d0b416a77eaa5b3e4834' <<< "$CERTS"; then
+            echo "::error::APK 签名证书与历史发行包不一致"
             exit 1
           fi
 
@@ -182,6 +205,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.meta.outputs.version }}
+          target_commitish: ${{ github.sha }}
           name: v${{ needs.meta.outputs.version }}
           prerelease: ${{ github.event.inputs.prerelease == 'true' }}
           fail_on_unmatched_files: true

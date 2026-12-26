@@ -1,14 +1,21 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' show GlassGlow;
 
 import '../kano/data/bilibili_api.dart';
 import '../kano/data/kano_repository.dart';
 import '../kano/domain/kano_models.dart';
 import '../kano/domain/kano_text.dart';
 import '../kano/presentation/kano_brand_mark.dart';
+import '../kano/presentation/kano_glass_backdrop.dart';
 import '../kano/presentation/kano_haptics.dart';
+import '../kano/presentation/kano_image.dart';
+import '../kano/presentation/kano_notifications.dart';
 import '../kano/presentation/kano_palette.dart';
 import 'feed_tiles.dart';
 import 'kano_post_card.dart';
+
+part 'post_archive_page.dart';
 
 // 动态页，逐条对齐鸿蒙 `FeedPage.ets`。
 //
@@ -97,14 +104,19 @@ double _chipWidthFor(String label, double min) {
   return computed > min ? computed : min;
 }
 
-class FeedPage extends StatefulWidget {
-  const FeedPage({super.key});
+// 归档页仅复用视频内容和分页，账号、类型和通知由归档页管理。
+class PlatformFeedPage extends StatefulWidget {
+  const PlatformFeedPage({super.key}) : _videoPlatform = null, _videoTab = '';
+  const PlatformFeedPage._videos(this._videoPlatform, this._videoTab, {super.key});
+
+  final _Platform? _videoPlatform;
+  final String _videoTab;
 
   @override
-  State<FeedPage> createState() => _FeedPageState();
+  State<PlatformFeedPage> createState() => _FeedPageState();
 }
 
-class _FeedPageState extends State<FeedPage> with AutomaticKeepAliveClientMixin {
+class _FeedPageState extends State<PlatformFeedPage> with AutomaticKeepAliveClientMixin {
   int _platformIndex = 0;
   int _filterIndex = 0;
 
@@ -168,12 +180,37 @@ class _FeedPageState extends State<FeedPage> with AutomaticKeepAliveClientMixin 
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
-    _loadProfile();
-    _fetchX(append: false);
+    final platform = widget._videoPlatform;
+    if (platform != null) {
+      _platformIndex = platform.index;
+      _filterIndex = _tabsNow.indexWhere((tab) => tab.key == widget._videoTab);
+      _ensurePlatformData();
+      return;
+    }
+    KanoNotifications.pendingRoute.addListener(_openPushPlatform);
+    final route = KanoNotifications.pendingRoute.value;
+    if (route != 'feed:youtube') _loadProfile();
+    if (route == null || route == 'recent') {
+      _fetchX(append: false);
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openPushPlatform();
+      });
+    }
+  }
+
+  void _openPushPlatform() {
+    final route = KanoNotifications.pendingRoute.value;
+    if (route == null || route == 'recent') return;
+    KanoNotifications.pendingRoute.value = null;
+    final platform = KanoNotifications.routePlatform(route);
+    final index = platform == null ? _platformIndex : _Platform.values.byName(platform).index;
+    _selectPlatform(index, refresh: true);
   }
 
   @override
   void dispose() {
+    KanoNotifications.pendingRoute.removeListener(_openPushPlatform);
     _scroll
       ..removeListener(_onScroll)
       ..dispose();
@@ -186,7 +223,7 @@ class _FeedPageState extends State<FeedPage> with AutomaticKeepAliveClientMixin 
 
     // 滚过头部这段距离就收起平台行，回到之上自动放出来（鸿蒙 updatePlatformRowCollapsed）
     final collapsed = offset >= _headerHeight;
-    if (collapsed != _collapsed) setState(() => _collapsed = collapsed);
+    if (widget._videoPlatform == null && collapsed != _collapsed) setState(() => _collapsed = collapsed);
 
     final position = _scroll.position;
     if (position.pixels < position.maxScrollExtent - 400) return;
@@ -204,8 +241,8 @@ class _FeedPageState extends State<FeedPage> with AutomaticKeepAliveClientMixin 
     }
   }
 
-  Future<void> _loadProfile() async {
-    final result = await KanoRepository.instance.dashboard();
+  Future<void> _loadProfile({bool force = false}) async {
+    final result = await KanoRepository.instance.dashboard(force: force);
     if (!mounted) return;
     final data = result.data;
     setState(() {
@@ -372,9 +409,13 @@ class _FeedPageState extends State<FeedPage> with AutomaticKeepAliveClientMixin 
     });
   }
 
-  void _selectPlatform(int index) {
-    if (index == _platformIndex) return;
-    KanoHaptics.select();
+  void _selectPlatform(int index, {bool refresh = false}) {
+    if (index == _platformIndex && !refresh) return;
+    if (!refresh) KanoHaptics.select();
+    if (_platform == _Platform.x && _xLoading && index != _platformIndex) {
+      _xReqSeq++;
+      _xLoading = false;
+    }
     _tabIndexCache[_platformIndex] = _filterIndex;
     setState(() {
       _platformIndex = index;
@@ -382,7 +423,11 @@ class _FeedPageState extends State<FeedPage> with AutomaticKeepAliveClientMixin 
       _filterIndex = _tabIndexCache[index].clamp(0, tabs.length - 1);
     });
     if (_scroll.hasClients) _scroll.jumpTo(0);
-    _ensurePlatformData();
+    if (refresh) {
+      _refresh();
+    } else {
+      _ensurePlatformData();
+    }
   }
 
   void _selectFilter(int index) {
@@ -440,7 +485,7 @@ class _FeedPageState extends State<FeedPage> with AutomaticKeepAliveClientMixin 
           await _loadBiliFeed(append: false);
         }
       case _Platform.youtube:
-        await _loadProfile();
+        await _loadProfile(force: true);
     }
   }
 
@@ -472,7 +517,9 @@ class _FeedPageState extends State<FeedPage> with AutomaticKeepAliveClientMixin 
       builder: (context, constraints) {
         // 网格按「去掉左右内边距后的内容宽」算，不是整屏宽 ——
         // 用整屏宽会让每行比容器宽出 2×16，右边那格被裁掉一半。
-        final contentWidth = constraints.maxWidth - _pagePadding * 2;
+        final embedded = widget._videoPlatform != null;
+        final inset = embedded ? 0.0 : _pagePadding;
+        final contentWidth = constraints.maxWidth - inset * 2;
         return Stack(
           children: [
             Positioned.fill(
@@ -483,9 +530,9 @@ class _FeedPageState extends State<FeedPage> with AutomaticKeepAliveClientMixin 
                   controller: _scroll,
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: EdgeInsets.fromLTRB(
-                    _pagePadding,
-                    _headerHeight,
-                    _pagePadding,
+                    inset,
+                    embedded ? 12 : _headerHeight,
+                    inset,
                     168,
                   ),
                   child: Column(
@@ -495,12 +542,13 @@ class _FeedPageState extends State<FeedPage> with AutomaticKeepAliveClientMixin 
                 ),
               ),
             ),
-            Positioned(
-              left: 0,
-              right: 0,
-              top: 0,
-              child: _headerOverlay(palette),
-            ),
+            if (!embedded)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                child: _headerOverlay(palette),
+              ),
           ],
         );
       },
@@ -820,7 +868,7 @@ class _PillState extends State<_Pill> {
     final radius = BorderRadius.circular(
       widget.height < widget.width ? widget.height / 2 : widget.width / 2,
     );
-    final base = palette.isLight ? const Color(0xF2FFFFFF) : const Color(0x14FFFFFF);
+    final base = palette.isLight ? const Color(0x44FFFFFF) : const Color(0x361E1E1E);
     final activeWash = palette.textPrimary.withValues(alpha: 0.12);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -835,16 +883,21 @@ class _PillState extends State<_Pill> {
         scale: _down ? 0.95 : 1,
         duration: const Duration(milliseconds: 160),
         curve: Curves.easeOut,
-        child: Container(
-          width: widget.width,
-          height: widget.height,
-          decoration: BoxDecoration(
-            color: widget.active ? Color.alphaBlend(activeWash, base) : base,
-            borderRadius: radius,
-            border: Border.all(color: palette.hairline, width: 1),
+        child: ClipRRect(
+          borderRadius: radius,
+          child: KanoGlassLayer(
+            child: Container(
+              width: widget.width,
+              height: widget.height,
+              decoration: BoxDecoration(
+                color: widget.active ? Color.alphaBlend(activeWash, base) : base,
+                borderRadius: radius,
+                border: Border.all(color: palette.hairline, width: 1),
+              ),
+              alignment: Alignment.center,
+              child: widget.child,
+            ),
           ),
-          alignment: Alignment.center,
-          child: widget.child,
         ),
       ),
     );

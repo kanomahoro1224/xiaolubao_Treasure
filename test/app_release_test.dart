@@ -161,15 +161,20 @@ void main() {
     });
   });
 
-  test('缓存往返后字段不丢，否则「下次再说」下次重启就弹不出来', () {
-    final first = AppRelease.fromJson(jsonDecode(_siteJson))!;
-    final again = AppRelease.fromJson(jsonDecode(jsonEncode(first.toJson())));
+  test('缓存往返后字段不丢（Android 与 iOS 均适用），否则「下次再说」下次重启就弹不出来', () {
+    for (final platform in ['android', 'ios']) {
+      final first = AppRelease.fromJson(jsonDecode(_siteJson), platform: platform)!;
+      final again = AppRelease.fromJson(
+        jsonDecode(jsonEncode(first.toJson(platform: platform))),
+        platform: platform,
+      );
 
-    expect(again, isNotNull);
-    expect(again!.versionCode, first.versionCode);
-    expect(again.versionName, first.versionName);
-    expect(again.downloadUrl, first.downloadUrl);
-    expect(again.minSupportedCode, first.minSupportedCode);
-    expect(again.notes, first.notes);
+      expect(again, isNotNull);
+      expect(again!.versionCode, first.versionCode);
+      expect(again.versionName, first.versionName);
+      expect(again.downloadUrl, first.downloadUrl);
+      expect(again.minSupportedCode, first.minSupportedCode);
+      expect(again.notes, first.notes);
+    }
   });
 }

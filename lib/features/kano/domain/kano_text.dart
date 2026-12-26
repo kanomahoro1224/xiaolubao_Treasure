@@ -10,6 +10,16 @@ import 'kano_strings.dart';
 ///
 /// 每行按 简中 / 繁中 / 日 / 英 排列。
 class KanoText {
+  static String accountName(String handle, {bool bilibili = false}) {
+    if (bilibili) return '鹿乃ちゃん';
+    return switch (handle.toLowerCase()) {
+      'kano_2525' || 'youtube:main' => '鹿乃',
+      '_kanotic' => ui('filter_kanotic'),
+      'mklntic' => ui('filter_mklntic'),
+      _ => '@$handle',
+    };
+  }
+
   KanoText._();
 
   /// 0 简中 / 1 繁中 / 2 日 / 3 英
@@ -138,6 +148,14 @@ const kanoUi = <String, List<String>>{
     'みんなの毎日を、まほろばに。',
     'みんなの毎日を、まほろばに。'
   ],
+  'archive_accounts': ['全部账号', '全部帳號', '全アカウント', 'All accounts'],
+  'post_open': ['打开原帖', '開啟原帖', '元の投稿を開く', 'Open original post'],
+  'post_reply_to': ['回复 %s', '回覆 %s', '%s への返信', 'Replying to %s'],
+  'post_reply_missing': ['原帖暂不可用', '原帖暫時無法顯示', '元の投稿を表示できません', 'Original post unavailable'],
+  'archive_post': ['动态', '動態', '投稿', 'Posts'],
+  'archive_reply': ['回复', '回覆', '返信', 'Replies'],
+  'archive_repost': ['转发', '轉發', 'リポスト', 'Reposts'],
+  'archive_count': ['共 %s 条', '共 %s 則', '全 %s 件', '%s posts'],
   'filter_all': ['全部', '全部', 'すべて', 'All'],
   'filter_kano': ['鹿乃', '鹿乃', '鹿乃まほろ', 'Kano'],
   'filter_kanotic': ['鹿乃桜帆', '鹿乃桜帆', '鹿乃tic', 'Kanotic'],

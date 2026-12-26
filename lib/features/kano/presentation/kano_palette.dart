@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' show GlassGlow;
 
 import 'kano_glass_backdrop.dart';
 
@@ -129,12 +130,14 @@ class KanoSurface extends StatelessWidget {
     this.radius = KanoRadius.card,
     this.border = true,
     this.blur = 18,
+    this.interactiveGlass = false,
   });
 
   final Widget child;
   final EdgeInsetsGeometry padding;
   final double radius;
   final bool border;
+  final bool interactiveGlass;
 
   /// 背景模糊半径（sigma）；0 表示不要模糊，退回半透明色块
   final double blur;
@@ -147,7 +150,7 @@ class KanoSurface extends StatelessWidget {
       width: double.infinity,
       padding: padding,
       decoration: BoxDecoration(
-        color: palette.panelBg,
+        color: interactiveGlass ? palette.panelBg.withValues(alpha: .4) : palette.panelBg,
         borderRadius: shape,
         border: border ? Border.all(color: palette.hairline, width: 1) : null,
       ),
@@ -156,7 +159,16 @@ class KanoSurface extends StatelessWidget {
     if (blur <= 0) return panel;
     return ClipRRect(
       borderRadius: shape,
-      child: KanoGlassLayer(child: panel),
+      child: KanoGlassLayer(
+        child: interactiveGlass
+            ? GlassGlow(
+                glowColor: palette.berry.withValues(alpha: .18),
+                glowRadius: .35,
+                glowOnTapOnly: true,
+                child: panel,
+              )
+            : panel,
+      ),
     );
   }
 }

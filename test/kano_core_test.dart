@@ -47,6 +47,11 @@ void main() {
         'cache',
         'calendar_sub',
         'about_licenses',
+        'check_update',
+        'update_checking',
+        'update_latest',
+        'update_check_failed',
+        'update_unsupported',
       ]) {
         expect(SettingsStrings.t(key), isNot(key));
       }

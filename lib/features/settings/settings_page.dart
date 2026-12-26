@@ -1,29 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/app_info.dart';
 import '../home/home_edit_mode.dart';
 import '../kano/data/kano_cache.dart';
 import '../kano/data/kano_repository.dart';
 import '../kano/domain/kano_server.dart';
 import '../kano/domain/kano_text.dart';
 import '../kano/presentation/kano_haptics.dart';
+import '../kano/presentation/kano_notifications.dart';
 import '../kano/presentation/kano_palette.dart';
+import '../update/app_update.dart';
+import '../update/app_update_dialog.dart';
 import 'credits_page.dart';
+import 'push_guide.dart';
 import 'settings_controller.dart';
 import 'settings_strings.dart';
-
-/// 「接收推送」分区是否显示。
-///
-/// 现在 Android 侧只有「申请通知权限 + 存偏好」（`kano_notifications.dart` +
-/// `SettingsController.pushXxx`），**没有任何下发通道**，所以要 App 不运行时
-/// 也能收到，必须走厂商系统级推送：小米 / 华为 / OPPO / vivo 各家只覆盖自家机型，
-/// 或用个推、极光这类聚合 SDK 代理（后台仍要逐家填密钥）。FCM 在国内没有 GMS，
-/// 实际收不到。服务端也要有对应的 android 下发通道（现在 `/api/push/device`
-/// 只认 `platform: harmonyos`）。
-///
-/// 在接入推送之前先把整块藏起来，不摆一排点了没反应的开关。
-/// **谁要适配：把这里改成 true**，UI 原样回来，数据层和权限申请都没删。
-const bool kShowPushSection = false;
 
 /// 设置。
 ///
@@ -45,6 +37,7 @@ class _SettingsPageState extends State<SettingsPage>
   int _cacheCount = 0;
   int _cacheChars = 0;
   bool _busy = false;
+  bool _checkingUpdate = false;
 
   @override
   void initState() {
@@ -344,8 +337,7 @@ class _SettingsPageState extends State<SettingsPage>
               ],
             ),
             const SizedBox(height: 22),
-            // 推送分区：默认隐藏，原因见文件顶部 kShowPushSection。
-            if (kShowPushSection) ...[
+            if (KanoNotifications.supported) ...[
               _Section(
                 title: KanoText.ui('settings_category_notify'),
                 palette: palette,
@@ -354,9 +346,9 @@ class _SettingsPageState extends State<SettingsPage>
                     title: KanoText.ui('setting_push_enabled'),
                     subtitle: KanoText.ui('setting_push_enabled_desc'),
                     palette: palette,
-                    value: settings.pushEnabled ? onOff[1] : onOff[0],
+                    value: settings.pushWanted ? onOff[1] : onOff[0],
                     options: onOff,
-                    selected: settings.pushEnabled ? 1 : 0,
+                    selected: settings.pushWanted ? 1 : 0,
                     onSelected: (index) {
                       _onPushEnabled(index == 1);
                     },
@@ -407,6 +399,15 @@ class _SettingsPageState extends State<SettingsPage>
                     disabled: !settings.pushEnabled,
                     onSelected: (index) => _set(() => settings.setPushLanguage(index)),
                   ),
+                  ValueListenableBuilder(
+                    valueListenable: settings.pushStatus,
+                    builder: (context, status, _) => _NavRow(
+                      title: SettingsStrings.t('push_guide'),
+                      value: pushStateLabel(status),
+                      palette: palette,
+                      onTap: () => showPushGuide(context),
+                    ),
+                  ),
                 ],
               ),
               const SizedBox(height: 22),
@@ -415,6 +416,14 @@ class _SettingsPageState extends State<SettingsPage>
               title: KanoText.ui('setting_section_others'),
               palette: palette,
               children: [
+                _NavRow(
+                  title: SettingsStrings.t('check_update'),
+                  value: _checkingUpdate
+                      ? SettingsStrings.t('update_checking')
+                      : 'v${AppInfo.version}',
+                  palette: palette,
+                  onTap: _checkingUpdate ? null : _checkUpdate,
+                ),
                 _NavRow(
                   title: KanoText.ui('home_about'),
                   palette: palette,
@@ -432,19 +441,65 @@ class _SettingsPageState extends State<SettingsPage>
     );
   }
 
-  // 分区隐藏后暂时没有调用点；把 kShowPushSection 改回 true 就自动重新启用。
-  // ignore: unused_element
+  Future<void> _checkUpdate() async {
+    if (_checkingUpdate) return;
+    KanoHaptics.tap();
+    setState(() => _checkingUpdate = true);
+    final result = await AppUpdate.check(force: true);
+    if (!mounted) return;
+    setState(() => _checkingUpdate = false);
+    switch (result.status) {
+      case AppUpdateCheckStatus.available:
+        final release = result.release!;
+        final action = await showAppUpdateDialog(context, release);
+        await applyAppUpdateAction(action, release);
+      case AppUpdateCheckStatus.upToDate:
+        _toast(SettingsStrings.fmt('update_latest', AppInfo.version));
+      case AppUpdateCheckStatus.unsupported:
+        _toast(SettingsStrings.t('update_unsupported'));
+      case AppUpdateCheckStatus.ignored:
+      case AppUpdateCheckStatus.failed:
+        _toast(SettingsStrings.t('update_check_failed'));
+    }
+  }
+
   Future<void> _onPushEnabled(bool value) async {
-    final ok = await SettingsController.instance.setPushEnabled(value);
+    final settings = SettingsController.instance;
+    if (value) {
+      final base = settings.customBase.isEmpty ? KanoServer.defaultBase : settings.customBase;
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(SettingsStrings.t('push_consent')),
+          content: SingleChildScrollView(
+            child: Text(SettingsStrings.fmt('push_consent_body', base)),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(KanoText.ui('common_cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text(SettingsStrings.t('push_agree')),
+            ),
+          ],
+        ),
+      );
+      if (accepted != true || !mounted) return;
+    }
+    final ok = await settings.setPushEnabled(value, consent: value);
     if (!ok && mounted) {
-      _toast(KanoText.ui('setting_push_permission_denied'));
+      final status = await KanoNotifications.status();
+      if (!mounted) return;
+      _toast(status['contentChannel'] == false
+          ? KanoText.ui('setting_push_permission_denied')
+          : SettingsStrings.t('push_unavailable'));
     } else if (ok) {
       KanoHaptics.select();
     }
   }
 
-  // 同上：只服务推送分区里的语言下拉。
-  // ignore: unused_element
   String _pushLanguageLabel(int index) {
     const keys = [
       'setting_push_language_follow',

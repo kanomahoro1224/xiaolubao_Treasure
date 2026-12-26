@@ -96,6 +96,7 @@ class KanoQuote {
     required this.id,
     required this.authorName,
     required this.authorHandle,
+    this.avatarUrl = '',
     required this.text,
     required this.timeMs,
     required this.url,
@@ -106,7 +107,8 @@ class KanoQuote {
   factory KanoQuote.fromJson(Map<String, dynamic> json) => KanoQuote(
         id: _str(json['id']),
         authorName: _str(json['authorName']),
-        authorHandle: _str(json['authorHandle']),
+        authorHandle: _str(json['authorHandle']).trim().replaceFirst(RegExp(r'^@'), ''),
+        avatarUrl: KanoServer.absolute(_str(json['authorAvatarUrl'])),
         text: _str(json['text']),
         timeMs: KanoTime.parseIso(_str(json['publishedAt'])),
         url: _str(json['url']),
@@ -117,11 +119,27 @@ class KanoQuote {
   final String id;
   final String authorName;
   final String authorHandle;
+  final String avatarUrl;
   final String text;
   final int timeMs;
   final String url;
   final List<KanoMedia> media;
   final bool unavailable;
+
+  String get replyHeading {
+    final handle = authorHandle.isEmpty ? '' : '@$authorHandle';
+    if (!unavailable) return authorName.isNotEmpty ? authorName : (handle.isEmpty ? 'X' : handle);
+    final target = handle.isNotEmpty ? handle : authorName;
+    return target.isEmpty ? KanoText.ui('post_reply_missing') : KanoText.uiFmt('post_reply_to', target);
+  }
+
+  String replyStamp(int referenceMs) {
+    if (timeMs <= 0) return '';
+    final date = KanoTime.dayKeyOfUtcMs(timeMs + KanoTime.jstOffsetMs);
+    final year = KanoTime.dayKeyOfUtcMs(referenceMs + KanoTime.jstOffsetMs).substring(0, 4);
+    final day = date.startsWith(year) ? date.substring(5) : date;
+    return '${day.replaceAll('-', '.')} ${KanoTime.jstText(timeMs)}';
+  }
 }
 
 /// 转推的原帖作者；正文、图片、翻译都还挂在外层 KanoPost 上。
@@ -183,6 +201,7 @@ class KanoPost {
     required this.timeMs,
     required this.media,
     required this.quote,
+    this.replyTo,
     required this.repost,
     required this.url,
     required this.translated,
@@ -195,6 +214,14 @@ class KanoPost {
     final original = _str(json['text']);
     final picked = _pickTranslation(_obj(json['translations']), original);
     final quoteJson = json['quote'];
+    final parent = json['replyTo'];
+    KanoQuote? replyTo;
+    if (parent is Map) {
+      replyTo = KanoQuote.fromJson(_obj(parent));
+    } else if (json['kind'] == 'reply') {
+      final mention = RegExp(r'^\s*@([A-Za-z0-9_]{1,15})(?:\s|$)').firstMatch(original);
+      replyTo = KanoQuote.fromJson({'authorHandle': mention?.group(1), 'unavailable': true});
+    }
     final repostJson = json['repost'];
     return KanoPost(
       id: _str(json['id']),
@@ -208,6 +235,7 @@ class KanoPost {
       timeMs: KanoTime.parseIso(_str(json['publishedAt'])),
       url: _str(json['url']),
       quote: quoteJson is Map ? KanoQuote.fromJson(_obj(quoteJson)) : null,
+      replyTo: replyTo,
       repost: repostJson is Map ? KanoRepost.fromJson(_obj(repostJson)) : null,
       media: _list(json['media']).map(KanoMedia.fromJson).toList(growable: false),
       translated: picked.translated,
@@ -229,6 +257,7 @@ class KanoPost {
   final int timeMs;
   final List<KanoMedia> media;
   final KanoQuote? quote;
+  final KanoQuote? replyTo;
   final KanoRepost? repost;
   final String url;
   final bool translated;
@@ -239,6 +268,14 @@ class KanoPost {
   String get timeText => KanoTime.relativeTime(timeMs);
 
   bool get hasCounts => likes > 0 || replies > 0 || reposts > 0;
+
+  String bodyText(String value) {
+    final handle = replyTo?.authorHandle ?? '';
+    if (handle.isEmpty) return value;
+    final prefix = RegExp(r'^\s*@([A-Za-z0-9_]{1,15})\s+').firstMatch(value);
+    if (prefix == null || prefix[1]!.toLowerCase() != handle.toLowerCase()) return value;
+    return prefix.end == value.length ? value : value.substring(prefix.end);
+  }
 }
 
 class KanoEvent {
@@ -733,6 +770,57 @@ class KanoDashboard {
       ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
     return list;
   }
+}
+
+/// Month keys and day boundaries in this archive use Japan time.
+class PostArchive {
+  PostArchive._(this.accounts, this.bili, this.avatars, this.counts);
+
+  final List<String> accounts;
+  final Set<String> bili;
+  final Map<String, String> avatars;
+  final Map<String, Map<String, int>> counts;
+
+  factory PostArchive.fromJson(Map<String, dynamic> json) {
+    if (json['months'] is! List) throw const FormatException('Missing months');
+    final raw = _obj(json['accounts']);
+    List<String> handles(String key) =>
+        (raw[key] as List? ?? []).whereType<String>().where((s) => s.isNotEmpty).toList();
+    final x = handles('x');
+    final bili = handles('bilibili');
+    final counts = <String, Map<String, int>>{};
+    for (final row in _list(json['months'])) {
+      final key = _str(row['month']);
+      if (!RegExp(r'^\d{4}-(0[1-9]|1[0-2])$').hasMatch(key)) continue;
+      counts[key] = {
+        for (final e in _obj(row['accountCounts']).entries) e.key.toLowerCase(): _num(e.value),
+        '': _num(row['total']),
+      };
+    }
+    return PostArchive._(['', ...x.take(2), ...bili, ...x.skip(2)], bili.toSet(),
+        _parseAccountAvatars(json['accountAvatars']), counts);
+  }
+
+  String name(String handle) => handle.isEmpty ? KanoText.ui('archive_accounts')
+      : KanoText.accountName(handle, bilibili: bili.contains(handle));
+
+  String avatar(String handle) =>
+      avatars['${bili.contains(handle) ? 'bilibili' : 'x'}:${handle.toLowerCase()}'] ?? '';
+
+  Map<String, int> activity(String account) => {
+    for (final key in counts.keys)
+      if ((counts[key]![account.toLowerCase()] ?? 0) > 0)
+        key: counts[key]![account.toLowerCase()]!,
+  };
+
+  static String until(String month) {
+    if (month.isEmpty) return '';
+    final end = DateTime.utc(int.parse(month.substring(0, 4)), int.parse(month.substring(5)) + 1, 0);
+    return KanoTime.dayKey(end.year, end.month, end.day);
+  }
+
+  static DateTime japan(int ms) =>
+      DateTime.fromMillisecondsSinceEpoch(ms + KanoTime.jstOffsetMs, isUtc: true);
 }
 
 class KanoPostPage {

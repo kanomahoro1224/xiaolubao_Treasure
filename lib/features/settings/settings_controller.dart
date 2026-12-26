@@ -30,13 +30,13 @@ class SettingsController extends ChangeNotifier {
   /// 下标 1..4 对应简中 / 繁中 / 日语 / 英文。
   bool _pushEnabled = false;
 
-  /// 系统通知是否仍可用。总开关的显示值是「本地偏好 && 系统仍允许」，
-  /// 和鸿蒙 `prefs.getPushEnabled && PushUtil.notificationEnabled()` 一样。
+  /// 系统停用通知时仍允许用户退订，分类项只在通知可用时开放。
   bool _notificationAllowed = true;
   bool _pushLive = true;
   bool _pushVideo = true;
   bool _pushPost = true;
   int _pushLanguage = 0;
+  final pushStatus = ValueNotifier<Map<String, dynamic>>(const {});
 
   /// 背景参数，默认值与鸿蒙 `@StorageLink` 一致：blur 20、遮罩 0.8、预设壁纸。
   int _bgBlur = 20;
@@ -67,6 +67,19 @@ class SettingsController extends ChangeNotifier {
   bool get pushVideo => _pushVideo;
   bool get pushPost => _pushPost;
   int get pushLanguage => _pushLanguage;
+  bool get pushWanted => _pushEnabled;
+
+  String get pushLocale => const ['zh-CN', 'zh-Hant', 'ja-JP', 'en-US'][
+      _pushLanguage == 0 ? KanoText.langIndex : _pushLanguage - 1];
+
+  Map<String, Object> get _pushPreferences => {
+        'base': customBase.isEmpty ? KanoServer.defaultBase : customBase,
+        'enabled': _pushEnabled,
+        'locale': pushLocale,
+        'live': _pushLive,
+        'video': _pushVideo,
+        'post': _pushPost,
+      };
 
   int get bgBlur => _bgBlur;
 
@@ -172,6 +185,16 @@ class SettingsController extends ChangeNotifier {
 
     KanoServer.setCustomBase(await KanoPrefs.getString(KanoPrefs.serverBaseKey, ''));
     _applyLanguage();
+    if (KanoNotifications.supported) {
+      final status = await KanoNotifications.status();
+      // 旧版本只有通知权限开关，不能据此认定已经同意远端注册。
+      _pushEnabled = status['enabled'] == true;
+      // 进程可能在原生偏好写入后、Flutter 保存前被回收。重启时以待同步的原生值为准。
+      applyPushStatus(status, restoring: true);
+      if (_pushEnabled) {
+        await KanoNotifications.registerPush({..._pushPreferences, 'refresh': true});
+      }
+    }
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
@@ -188,6 +211,9 @@ class SettingsController extends ChangeNotifier {
     _applyLanguage();
     notifyListeners();
     await KanoPrefs.setInt(KanoPrefs.langModeKey, value);
+    if (_pushEnabled && _pushLanguage == 0) {
+      await KanoNotifications.registerPush(_pushPreferences);
+    }
   }
 
   Future<void> setHaptics(bool value) async {
@@ -197,10 +223,11 @@ class SettingsController extends ChangeNotifier {
     await KanoPrefs.setBool(KanoPrefs.hapticsKey, value);
   }
 
-  /// 打开时先向系统要通知权限。拒绝则保持关闭，并返回 false。
-  Future<bool> setPushEnabled(bool value) async {
-    if (value == pushEnabled) return true;
+  /// 仅在用户确认推送隐私说明后传入 consent。
+  Future<bool> setPushEnabled(bool value, {bool consent = false}) async {
+    if (value == _pushEnabled && (!value || _notificationAllowed)) return true;
     if (value) {
+      if (!consent && !_pushEnabled) return false;
       final allowed = await KanoNotifications.ensure();
       _notificationAllowed = allowed;
       if (!allowed) {
@@ -210,16 +237,43 @@ class SettingsController extends ChangeNotifier {
     } else {
       _notificationAllowed = await KanoNotifications.enabled();
     }
+    final accepted = await KanoNotifications.registerPush({
+      ..._pushPreferences,
+      'enabled': value,
+      'consent': consent,
+    });
+    if (!accepted) return false;
     _pushEnabled = value;
     notifyListeners();
     await KanoPrefs.setBool(KanoPrefs.pushEnabledKey, value);
     return true;
   }
 
+  void applyPushStatus(Map<String, dynamic> status, {bool restoring = false}) {
+    pushStatus.value = status;
+    final allowed = status['contentChannel'] != false && status['notifications'] != false;
+    final changed = _notificationAllowed != allowed;
+    _notificationAllowed = allowed;
+    if (_pushEnabled && status['enabled'] == true && (restoring || status['pending'] == false) &&
+        status['live'] is bool && status['video'] is bool && status['post'] is bool &&
+        (_pushLive != status['live'] || _pushVideo != status['video'] || _pushPost != status['post'])) {
+      _pushLive = status['live'] as bool;
+      _pushVideo = status['video'] as bool;
+      _pushPost = status['post'] as bool;
+      KanoPrefs.setBool(KanoPrefs.pushLiveKey, _pushLive);
+      KanoPrefs.setBool(KanoPrefs.pushVideoKey, _pushVideo);
+      KanoPrefs.setBool(KanoPrefs.pushPostKey, _pushPost);
+      notifyListeners();
+    } else if (changed) {
+      notifyListeners();
+    }
+  }
+
   Future<void> setPushLive(bool value) async {
     if (value == _pushLive) return;
     _pushLive = value;
     notifyListeners();
+    if (_pushEnabled) await KanoNotifications.setCategoryEnabled(_pushPreferences);
     await KanoPrefs.setBool(KanoPrefs.pushLiveKey, value);
   }
 
@@ -227,6 +281,7 @@ class SettingsController extends ChangeNotifier {
     if (value == _pushVideo) return;
     _pushVideo = value;
     notifyListeners();
+    if (_pushEnabled) await KanoNotifications.setCategoryEnabled(_pushPreferences);
     await KanoPrefs.setBool(KanoPrefs.pushVideoKey, value);
   }
 
@@ -234,6 +289,7 @@ class SettingsController extends ChangeNotifier {
     if (value == _pushPost) return;
     _pushPost = value;
     notifyListeners();
+    if (_pushEnabled) await KanoNotifications.setCategoryEnabled(_pushPreferences);
     await KanoPrefs.setBool(KanoPrefs.pushPostKey, value);
   }
 
@@ -243,6 +299,7 @@ class SettingsController extends ChangeNotifier {
     _pushLanguage = v;
     notifyListeners();
     await KanoPrefs.setInt(KanoPrefs.pushLanguageKey, v);
+    if (_pushEnabled) await KanoNotifications.registerPush(_pushPreferences);
   }
 
   /// 背景模糊半径（0..100，鸿蒙滑块同范围）。
@@ -439,6 +496,10 @@ class SettingsController extends ChangeNotifier {
   /// 传空串恢复「自动」（主站优先、失败切备站）。
   Future<void> setCustomBase(String raw) async {
     final normalized = raw.trim().isEmpty ? '' : KanoServer.normalize(raw);
+    // 切换实例不能把 token 自动交给用户尚未确认的新服务器。
+    if (_pushEnabled && KanoServer.normalize(normalized) != _pushPreferences['base']) {
+      await setPushEnabled(false);
+    }
     KanoServer.setCustomBase(normalized);
     notifyListeners();
     await KanoPrefs.setString(KanoPrefs.serverBaseKey, normalized);

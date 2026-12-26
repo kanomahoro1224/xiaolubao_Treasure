@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../kano/domain/kano_models.dart';
 import '../kano/domain/kano_text.dart';
 import '../kano/domain/kano_time.dart';
+import '../kano/presentation/kano_brand_mark.dart';
 import '../kano/presentation/kano_image.dart';
 import '../kano/presentation/kano_image_viewer.dart';
 import '../kano/presentation/kano_launcher.dart';
@@ -64,12 +65,10 @@ class _KanoPostCardState extends State<KanoPostCard> {
     return '';
   }
 
+  static const _authorSize = 24.0;
+
   String _displayNameFor(String handle) {
-    final p = profile;
-    if (p != null && p.mainHandle.isNotEmpty && p.mainHandle == handle.toLowerCase()) {
-      return p.displayName;
-    }
-    return '@$handle';
+    return KanoText.accountName(handle, bilibili: post.source == 'bilibili').replaceFirst(RegExp(r'^@'), '');
   }
 
   String get _shownHandle {
@@ -82,7 +81,7 @@ class _KanoPostCardState extends State<KanoPostCard> {
     if (repost == null) return _displayNameFor(post.handle);
     return repost.authorName.isNotEmpty
         ? repost.authorName
-        : (repost.authorHandle.isNotEmpty ? '@${repost.authorHandle}' : post.handle);
+        : (repost.authorHandle.isNotEmpty ? repost.authorHandle : post.handle);
   }
 
   String get _shownAvatar {
@@ -94,15 +93,6 @@ class _KanoPostCardState extends State<KanoPostCard> {
   int get _shownTimeMs {
     final repost = post.repost;
     return (repost != null && repost.timeMs > 0) ? repost.timeMs : post.timeMs;
-  }
-
-  String get _shownMeta {
-    final repost = post.repost;
-    final handle = repost != null
-        ? (repost.authorHandle.isNotEmpty ? '@${repost.authorHandle}' : '')
-        : '@${post.handle}';
-    final time = KanoTime.relativeTime(_shownTimeMs);
-    return handle.isEmpty ? time : '$handle · $time';
   }
 
   String get _openTarget {
@@ -119,20 +109,70 @@ class _KanoPostCardState extends State<KanoPostCard> {
     KanoLauncher.open(context, _openTarget);
   }
 
+  Widget _replyParent(KanoQuote parent, KanoPalette palette) {
+    final media = parent.media.map((m) => m.url).where((url) => url.isNotEmpty).toList();
+    final muted = TextStyle(fontSize: 12, color: palette.textSecondary);
+    return Padding(
+      padding: const EdgeInsets.only(left: _authorSize + 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            KanoAvatar(
+              url: parent.avatarUrl.isEmpty ? _avatarFor(parent.authorHandle) : parent.avatarUrl,
+              name: parent.authorHandle.isEmpty ? parent.authorName : parent.authorHandle,
+              size: _authorSize,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Wrap(spacing: 5, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                Text(parent.replyHeading,
+                    style: TextStyle(fontSize: 13, color: palette.textPrimary, fontWeight: FontWeight.bold)),
+                if (!parent.unavailable && parent.authorName.isNotEmpty && parent.authorHandle.isNotEmpty)
+                  Text('@${parent.authorHandle}', style: muted),
+                if (parent.timeMs > 0) Text('· ${parent.replyStamp(post.timeMs)}', style: muted),
+              ]),
+            ),
+          ]),
+          Container(
+            margin: const EdgeInsets.only(left: _authorSize / 2 - 1, top: 4),
+            padding: const EdgeInsets.only(left: 19, bottom: 8),
+            constraints: const BoxConstraints(minHeight: 10),
+            decoration: BoxDecoration(border: Border(left: BorderSide(color: palette.hairline, width: 2))),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              if (!parent.unavailable && parent.text.isNotEmpty)
+                SelectionArea(
+                  child: Text(parent.text, style: TextStyle(fontSize: 13.5, height: 20 / 13.5, color: palette.textPrimary)),
+                ),
+              if (!parent.unavailable && media.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Wrap(spacing: 6, runSpacing: 4, children: [
+                    for (var i = 0; i < media.length && i < 4; i++)
+                      GestureDetector(
+                        onTap: () => KanoImageViewer.show(context, media, i),
+                        child: KanoImage(url: media[i], width: 52, height: 52, radius: 9),
+                      ),
+                  ]),
+                ),
+            ]),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = KanoPalette.of(context);
     return StaggeredEnter(
       index: widget.slot,
-      child: GestureDetector(
-        onTap: _open,
-        behavior: HitTestBehavior.opaque,
-        child: KanoSurface(
-          padding: const EdgeInsets.all(14),
-          radius: 18,
-          // 鸿蒙卡片只有半透明底 + backgroundBlurStyle(Thin)，没有描边
-          border: false,
-          child: Column(
+      child: KanoSurface(
+        padding: const EdgeInsets.all(14),
+        radius: 18,
+        // 鸿蒙卡片只有半透明底 + backgroundBlurStyle(Thin)，没有描边
+        border: false,
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -157,42 +197,57 @@ class _KanoPostCardState extends State<KanoPostCard> {
               ),
               const SizedBox(height: 8),
             ],
+            if (post.replyTo != null) _replyParent(post.replyTo!, palette),
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Semantics(
+                  label: post.source == 'bilibili' ? 'bilibili' : 'X',
+                  child: KanoBrandMark(
+                    kind: post.source == 'bilibili' ? 'bilibili' : 'x',
+                    size: _authorSize,
+                    color: palette.textSecondary,
+                  ),
+                ),
+                const SizedBox(width: 8),
                 KanoAvatar(
                   url: _shownAvatar,
                   name: _shownName,
-                  size: 42,
+                  size: _authorSize,
                   letterBackground: const Color(0xFF1D9BF0),
                   letterForeground: const Color(0xFFFFFFFF),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
+                  child: Row(
                     children: [
-                      Text(
-                        _shownName,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
-                          color: palette.textPrimary,
+                      Flexible(
+                        child: Text(
+                          _shownName,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                            color: palette.textPrimary,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
-                      const SizedBox(height: 1),
+                      const SizedBox(width: 7),
                       Text(
-                        _shownMeta,
+                        post.replyTo != null ? KanoTime.jstText(post.timeMs) : KanoTime.relativeTime(_shownTimeMs),
                         style: TextStyle(fontSize: 12, color: palette.textSecondary),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
                     ],
                   ),
                 ),
+                if (_openTarget.isNotEmpty || widget.onOpen != null)
+                  IconButton(
+                    tooltip: KanoText.ui('post_open'),
+                    icon: const Icon(Icons.arrow_outward_rounded),
+                    iconSize: 18,
+                    color: palette.textSecondary,
+                    onPressed: _open,
+                  ),
               ],
             ),
             Padding(
@@ -201,15 +256,15 @@ class _KanoPostCardState extends State<KanoPostCard> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    _showOriginal ? post.originalText : post.text,
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      height: 22 / 14.5,
-                      color: palette.textPrimary,
+                  SelectionArea(
+                    child: Text(
+                      post.bodyText(_showOriginal ? post.originalText : post.text),
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        height: 22 / 14.5,
+                        color: palette.textPrimary,
+                      ),
                     ),
-                    maxLines: 12,
-                    overflow: TextOverflow.ellipsis,
                   ),
                   if (_translated)
                     Padding(
@@ -244,7 +299,6 @@ class _KanoPostCardState extends State<KanoPostCard> {
               ),
             if (post.quote != null) _QuotedBlock(quote: post.quote!),
           ],
-        ),
         ),
       ),
     );
@@ -407,11 +461,11 @@ class _QuotedBlock extends StatelessWidget {
               style: TextStyle(fontSize: 12.5, color: palette.textSecondary),
             )
           else
-            Text(
-              quote.text,
-              style: TextStyle(fontSize: 12.5, height: 18 / 12.5, color: palette.textSecondary),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+            SelectionArea(
+              child: Text(
+                quote.text,
+                style: TextStyle(fontSize: 12.5, height: 18 / 12.5, color: palette.textSecondary),
+              ),
             ),
           if (quote.media.isNotEmpty)
             Padding(

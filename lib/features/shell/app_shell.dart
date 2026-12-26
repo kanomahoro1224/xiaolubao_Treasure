@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
@@ -6,6 +8,7 @@ import '../home/home_edit_overlay.dart';
 import '../kano/data/kano_theme.dart';
 import '../kano/presentation/kano_glass_backdrop.dart';
 import '../kano/presentation/kano_motion.dart';
+import '../kano/presentation/kano_notifications.dart';
 import '../settings/settings_controller.dart';
 import '../update/app_update.dart';
 import '../update/app_update_dialog.dart';
@@ -31,6 +34,7 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   int _selectedIndex = 0;
+  StreamSubscription<Map<String, dynamic>>? _pushEvents;
 
   /// 鸿蒙 `editModeScale = 0.8`；圆角 32（`borderRadius(this.isEditMode ? 32 : 0)`）
   static const double _editScale = 0.8;
@@ -63,12 +67,31 @@ class _AppShellState extends State<AppShell>
     _overlayMounted = _editing;
     if (_editing) _editController.value = 1;
     HomeEditMode.instance.addListener(_onEditModeChanged);
+    if (KanoNotifications.supported) {
+      _pushEvents = KanoNotifications.events.listen(_onPush, onError: (_) {});
+    }
     // 等首帧渲染完再查版本：别跟首屏抢带宽，也别让弹窗盖在还在加载的页面上。
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkForUpdate());
   }
 
   /// 一次启动最多弹一次；「下次再说」就是这个语义，不写盘。
   bool _updatePrompted = false;
+
+  void _onPush(Map<String, dynamic> event) {
+    final route = event['route'];
+    if (route is! String) {
+      SettingsController.instance.applyPushStatus(event);
+      return;
+    }
+    if (route != 'recent' && route != 'feed' && !route.startsWith('feed:')) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      KanoNotifications.pendingRoute.value = 'feed';
+      _select(ShellTab.feed.index);
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
 
   Future<void> _checkForUpdate() async {
     if (_updatePrompted) return;
@@ -83,6 +106,7 @@ class _AppShellState extends State<AppShell>
 
   @override
   void dispose() {
+    _pushEvents?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     HomeEditMode.instance.removeListener(_onEditModeChanged);
     _pageController.dispose();

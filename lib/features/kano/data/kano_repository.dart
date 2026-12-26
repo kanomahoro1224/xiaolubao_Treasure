@@ -98,15 +98,30 @@ class KanoRepository {
     );
   }
 
+  Future<KanoResult<PostArchive>> postMonths(String kind, {bool force = false}) async {
+    final key = 'posts:months:$kind';
+    final result = await _client.getText(key, '/api/posts/months?kind=$kind', ttl: _postsTtl, force: force);
+    final data = _parse(result.text, PostArchive.fromJson);
+    return KanoResult(
+      data: data,
+      source: data == null ? KanoSource.error : result.source,
+      cachedAt: await KanoCache.readAt(key),
+    );
+  }
+
   /// 按时间线翻阅所有帖子（不限 31 天窗口，适合低频更新或跨月翻页的账号）。
   Future<KanoResult<KanoPostPage>> postTimeline({
     String account = '',
+    String kind = 'post',
+    String until = '',
     int page = 1,
     bool force = false,
   }) async {
     final query = StringBuffer('?page=$page&pageSize=$pageSize');
     if (account.isNotEmpty) query.write('&account=${Uri.encodeComponent(account)}');
-    final key = 'posts:timeline:$account:$page';
+    query.write('&kind=$kind');
+    if (until.isNotEmpty) query.write('&until=$until');
+    final key = 'posts:timeline:$kind:$until:$account:$page';
     final result = await _client.getText(key, '/api/posts$query', ttl: _postsTtl, force: force);
     if (result.text.isEmpty) return KanoResult(data: null, source: result.source, cachedAt: 0);
     final data = _parse(result.text, KanoPostPage.fromJson);

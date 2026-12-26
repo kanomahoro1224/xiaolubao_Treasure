@@ -7,9 +7,9 @@ import 'package:flutter/services.dart';
 import '../kano/data/kano_cache.dart';
 import '../../core/app_info.dart';
 
-/// 分发站 `dl.xiaolubao.com/latest.json` 里 android 那一条。
+/// 分发站 `dl.xiaolubao.com/latest.json` 里对应平台的更新条目（Android / iOS）。
 ///
-/// 下载地址**只能**来自这里：客户端不写死任何 apk / 网盘链接，换分发方式时
+/// 下载地址**只能**来自这里：客户端不写死任何 apk / ipa / 网盘链接，换分发方式时
 /// 只改那个 json，装出去的旧版本不用跟着发版。
 class AppRelease {
   const AppRelease({
@@ -79,9 +79,9 @@ class AppRelease {
   /// 故意不另定义一套扁平结构：一旦缓存格式和 json 格式分叉，就得多写一个解析器，
   /// 「存进去能读出来」这件事就永远有两份逻辑要同步。现在 `_decode` 直接走同一个
   /// [fromJson]，round-trip 是恒等的。
-  Map<String, Object?> toJson() => {
+  Map<String, Object?> toJson({String platform = 'android'}) => {
         'platforms': {
-          'android': {
+          platform: {
             'versionCode': versionCode,
             'versionName': versionName,
             'minSupportedCode': minSupportedCode,
@@ -94,77 +94,108 @@ class AppRelease {
 
 enum AppUpdateAction { ignore, later, download }
 
-/// 冷启动的版本检查。
+enum AppUpdateCheckStatus { available, upToDate, ignored, unsupported, failed }
+
+class AppUpdateCheckResult {
+  const AppUpdateCheckResult(this.status, [this.release]);
+
+  final AppUpdateCheckStatus status;
+  final AppRelease? release;
+}
+
+/// 版本检查（支持 Android 与 iOS）。
 ///
-/// 三个 key 分工明确，别合并：
-/// - `checkedAt` 只压请求频率（24h 一次），不决定要不要弹
-/// - `latest` 缓存上次结果，让「下次再说」在下一个冷启动还能弹，不用重新联网
+/// 每次冷启动与手动检查都直接向分发站请求最新 `latest.json`（不让 24h 节流锁死刚发出的新版本）：
+/// - `latest` 仅作为离线兜底缓存，让「下次再说」在断网冷启动时仍能提醒
 /// - `ignored` 是「忽略此版本」：记住那个 versionCode，更高的版本照常提示
 class AppUpdate {
   AppUpdate._();
 
   static const _channel = MethodChannel('kano/app');
 
-  static const _checkedAtKey = 'kanoPrefs:updateCheckedAt';
   static const _latestKey = 'kanoPrefs:updateLatest';
   static const _ignoredKey = 'kanoPrefs:updateIgnoredCode';
 
-  static const checkInterval = Duration(hours: 24);
   static const _timeout = Duration(seconds: 5);
 
   static final Dio _dio = Dio(BaseOptions(
     connectTimeout: _timeout,
     receiveTimeout: _timeout,
     responseType: ResponseType.plain,
-    // 版本号绝对不能吃缓存：改了配置却读回上周的 JSON，等于没发版。
-    headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
+    // 版本号绝对不能吃缓存：改了配置却读回旧 JSON，等于没发版。
+    headers: const {'Cache-Control': 'no-cache, no-store', 'Pragma': 'no-cache'},
   ));
 
-  /// 装在这台机器上的 APK 的真实 versionCode；拿不到返回 0（= 不检查）。
-  static Future<int> installedVersionCode() async {
-    if (!Platform.isAndroid) return 0;
-    try {
-      final version = await _channel.invokeMapMethod<String, Object?>('version');
-      return (version?['versionCode'] as num?)?.toInt() ?? 0;
-    } catch (_) {
-      return 0;
-    }
+  /// 当前设备对应 `latest.json` 的平台键；非移动端返回空串。
+  static String get currentPlatform {
+    if (Platform.isAndroid) return 'android';
+    if (Platform.isIOS) return 'ios';
+    return '';
   }
 
-  /// 有该提示的版本就返回它，否则 null。任何异常都当成「没有更新」：
-  /// 一个每次开 App 都弹错误框的版本，用户会直接退回旧版。
-  ///
-  /// [force] 跳过 24h 节流（设置页手动检查用）。
-  /// 只有正式包参与更新链。旁路包（包名结尾加 1）走 `--dart-define` 换包名，
-  /// 它装不上正式包的 APK，提示了也只会多出一个图标，所以直接跳过检查。
-  static const _canonicalPackageId = 'kano.xiaolubao.com';
-
-  static Future<AppRelease?> pending({bool force = false}) async {
-    if (AppInfo.packageId != _canonicalPackageId) return null;
-    final installed = await installedVersionCode();
-    if (installed <= 0) return null;
-
-    var latest = _decode(await KanoPrefs.getString(_latestKey));
-    final checkedAt = await KanoPrefs.getInt(_checkedAtKey);
-    final stale = DateTime.now().millisecondsSinceEpoch - checkedAt > checkInterval.inMilliseconds;
-    if (force || latest == null || stale) {
-      final fetched = await _fetch();
-      if (fetched != null) {
-        latest = fetched;
-        await KanoPrefs.setString(_latestKey, jsonEncode(fetched.toJson()));
-        await KanoPrefs.setInt(_checkedAtKey, DateTime.now().millisecondsSinceEpoch);
+  /// 本机安装版本的构建号（Android 从原生 PackageManager 取真实 versionCode，iOS 取 AppInfo.build）。
+  static Future<int> installedVersionCode() async {
+    if (Platform.isAndroid) {
+      try {
+        final version = await _channel.invokeMapMethod<String, Object?>('version');
+        return (version?['versionCode'] as num?)?.toInt() ?? 0;
+      } catch (_) {
+        return 0;
       }
     }
-    if (latest == null) return null;
+    if (Platform.isIOS) return AppInfo.build;
+    return 0;
+  }
+
+  /// 只有正式包参与更新链。旁路包（包名结尾加 1）走 `--dart-define` 换包名，
+  /// 它装不上正式包的安装包，提示了也只会多出一个图标，所以直接跳过检查。
+  static const _canonicalPackageId = 'kano.xiaolubao.com';
+
+  /// 完整检查结果：供设置页「检查更新」区分「已是最新」和「检查失败」。
+  static Future<AppUpdateCheckResult> check({bool force = false}) async {
+    final platform = currentPlatform;
+    if (platform.isEmpty || AppInfo.packageId != _canonicalPackageId) {
+      return const AppUpdateCheckResult(AppUpdateCheckStatus.unsupported);
+    }
+    final installed = await installedVersionCode();
+    if (installed <= 0) {
+      return const AppUpdateCheckResult(AppUpdateCheckStatus.unsupported);
+    }
+
+    if (force) await clearIgnored();
+
+    AppRelease? latest;
+    final fetched = await _fetch(platform);
+    if (fetched != null) {
+      latest = fetched;
+      await KanoPrefs.setString(
+        _latestKey,
+        jsonEncode(fetched.toJson(platform: platform)),
+      );
+    } else if (!force) {
+      latest = _decode(await KanoPrefs.getString(_latestKey), platform: platform);
+    }
+
+    if (latest == null) {
+      return const AppUpdateCheckResult(AppUpdateCheckStatus.failed);
+    }
 
     // 已经升过：缓存里的旧结论要清掉，否则降级安装后又会被翻出来。
     if (latest.versionCode <= installed) {
       await KanoPrefs.setString(_latestKey, '');
-      return null;
+      return const AppUpdateCheckResult(AppUpdateCheckStatus.upToDate);
     }
     final ignored = await KanoPrefs.getInt(_ignoredKey);
-    if (latest.versionCode == ignored) return null;
-    return latest;
+    if (!force && latest.versionCode == ignored) {
+      return const AppUpdateCheckResult(AppUpdateCheckStatus.ignored);
+    }
+    return AppUpdateCheckResult(AppUpdateCheckStatus.available, latest);
+  }
+
+  /// 有该提示的版本就返回它，否则 null。任何异常都当成「没有更新」。
+  static Future<AppRelease?> pending({bool force = false}) async {
+    final res = await check(force: force);
+    return res.status == AppUpdateCheckStatus.available ? res.release : null;
   }
 
   /// 「忽略此版本」：只跳过这一个 versionCode。
@@ -173,10 +204,10 @@ class AppUpdate {
   /// 把「忽略」清掉（设置页手动检查时用，避免用户自己都看不到新版本）。
   static Future<void> clearIgnored() => KanoPrefs.setInt(_ignoredKey, 0);
 
-  static AppRelease? _decode(String raw) {
+  static AppRelease? _decode(String raw, {String platform = 'android'}) {
     if (raw.isEmpty) return null;
     try {
-      return AppRelease.fromJson(jsonDecode(raw));
+      return AppRelease.fromJson(jsonDecode(raw), platform: platform);
     } catch (_) {
       return null;
     }
@@ -189,14 +220,18 @@ class AppUpdate {
   static const _defaultUrl = 'https://dl.xiaolubao.com/latest.json';
   static const _overrideUrl = String.fromEnvironment('APP_RELEASE_URL');
 
-  static Future<AppRelease?> _fetch() async {
+  static Future<AppRelease?> _fetch(String platform) async {
     final url = _overrideUrl.isNotEmpty ? _overrideUrl : _defaultUrl;
     try {
-      final response = await _dio.get<String>(url);
+      final response = await _dio.get<String>(
+        url,
+        // latest.json 响应带 max-age=60，用时间戳绕开边缘/本地 60s 缓存
+        queryParameters: <String, Object>{'_t': DateTime.now().millisecondsSinceEpoch},
+      );
       if (response.statusCode != 200) return null;
       final text = response.data;
       if (text == null || text.isEmpty) return null;
-      return AppRelease.fromJson(jsonDecode(text));
+      return AppRelease.fromJson(jsonDecode(text), platform: platform);
     } catch (_) {
       return null;
     }
