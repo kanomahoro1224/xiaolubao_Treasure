@@ -125,7 +125,8 @@ jobs:
           # 核对历史发行证书，确保 APK 能覆盖升级。
           CERTS="$("$BT/apksigner" verify --print-certs "$APK")"
           echo "$CERTS"
-          if ! grep -Fqx 'Signer #1 certificate SHA-256 digest: 0012b762d53c235bebb6e3a1fac7a1c4386ade9a7279d0b416a77eaa5b3e4834' <<< "$CERTS"; then
+          CERT_SHA256="$(sed -nE 's/^.*certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\1/p' <<< "$CERTS" | tr '[:upper:]' '[:lower:]' | sort -u)"
+          if [[ "$CERT_SHA256" != '0012b762d53c235bebb6e3a1fac7a1c4386ade9a7279d0b416a77eaa5b3e4834' ]]; then
             echo "::error::APK 签名证书与历史发行包不一致"
             exit 1
           fi
